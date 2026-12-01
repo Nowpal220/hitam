@@ -45,6 +45,7 @@
   let mateRushIdx = 0;
   let mateRushTmr = null;
   let mateRushSearching = false;
+  let latestBestText = '—';
 
   // ── TOAST ────────────────────────────────────────────────────────────────────
   let lastToastMsg = '';
@@ -226,6 +227,7 @@
   let watchdog = null, enemyWatchdog = null, enemyTmr = null, moveTmr = null, retryTmr = null, arrowTmr = null, bestAppearTmr = null;
   let lastExec = 0, autoMovePending = false, lastMovedBoard = '';
   let lockedBoardHash = '', lockedTurn = '';
+  let prevMyTurn = null;
 
   async function tryBlobWorkerFromUrl(url) {
     try {
@@ -411,7 +413,10 @@
       const entry = { move: mv, score, depth, isMate, mateIn, pvMoves };
       if (modeStream === 'best') {
         bLines[idx] = entry;
-        if (idx === 1 && isMyTurn(getFen())) updateEval(entry.score, entry.isMate, entry.mateIn);
+        if (idx === 1 && isMyTurn(getFen())) {
+          updateEval(entry.score, entry.isMate, entry.mateIn);
+          updateMiniSummary(entry.move, entry.score, entry.isMate, entry.mateIn);
+        }
       } else if (modeStream === 'enemy') {
         eLines[idx] = entry;
       }
@@ -465,8 +470,9 @@
       return;
     }
 
-    document.querySelectorAll('.cm-best-arrow').forEach(e => e.remove());
+    clearArrows('best');
     drawBestHighlight(mv, { score: 999, isMate: true, mateIn: 1 });
+    updateMiniSummary(mv, 999, true, 1);
 
     const delay = 250 + Math.random() * 130;
     clearTimeout(mateRushTmr);
@@ -1010,17 +1016,26 @@
   function getStableTurn(board, boardFen) {
     if (!boardFen) return myColor();
     const mine = myColor(), opp = oppColor();
+
     if (lastMovedBoard) {
-      if (boardFen === lastMovedBoard) { lockedBoardHash = boardFen; lockedTurn = opp; return opp; }
+      if (boardFen === lastMovedBoard) {
+        lockedBoardHash = boardFen;
+        lockedTurn = opp;
+        return opp;
+      }
       lastMovedBoard = '';
     }
+
     const activeClock = document.querySelector('.clock-component.clock-player-turn, .player-turn .clock-component');
     if (activeClock) {
       const cls = (activeClock.className || '').toLowerCase();
       if (cls.includes('white')) { lockedBoardHash = boardFen; lockedTurn = 'w'; return 'w'; }
       if (cls.includes('black')) { lockedBoardHash = boardFen; lockedTurn = 'b'; return 'b'; }
     }
-    lockedBoardHash = boardFen; lockedTurn = mine; return mine;
+
+    lockedBoardHash = boardFen;
+    lockedTurn = mine;
+    return mine;
   }
 
   function fenFromDom(board) {
@@ -1190,20 +1205,6 @@
     return drawSquareHighlight(toSq, color, opacity, pct, cls, zIndex);
   }
 
-  function scheduleBestArrowAppear(mv, targetBoardHash, info) {
-    clearTimeout(bestAppearTmr);
-    document.querySelectorAll('.cm-best-arrow').forEach(e => e.remove());
-    const delayMs = mateRushActive ? 90 : CFG.profile === 'full' ? 110 : ARROW_APPEAR_DELAY;
-    bestAppearTmr = setTimeout(() => {
-      if (!running) return;
-      const curFen = getFen();
-      if (!curFen || !isMyTurn(curFen) || getBoardPart(curFen) !== targetBoardHash) return;
-      if (document.querySelector('.cm-best-arrow')) return;
-      const ok = drawBestHighlight(mv, info);
-      if (!ok) { clearTimeout(arrowTmr); arrowTmr = setTimeout(() => syncArrowsNow(getFen()), 70); }
-    }, delayMs);
-  }
-
   function drawBestHighlight(mv, info) {
     if (!isMyTurn(getFen())) return false;
     const color = mateRushActive ? '#ef4444' : '#5b8ef5';
@@ -1214,6 +1215,7 @@
   function renderEnemyArrows(lines) {
     clearArrows('enemy');
     if (!CFG.showEnemy || !running || !Array.isArray(lines) || !lines.length) return;
+    if (isMyTurn(getFen())) return;
     const board = getBoard(); if (!board) return;
     const seen = new Set();
     const valid = lines.filter(l => l && l.move && l.move.length >= 4 && !seen.has(l.move) && seen.add(l.move) && isEnemyMove(board, l.move));
@@ -1229,13 +1231,19 @@
     if (!running || !fen) return false;
     const board = getBoard(); if (board) getOverlayBox(board);
     const bHash = getBoardPart(fen);
-    if (CFG.showEnemy && lastEnemyMoves.length && !document.querySelector('.cm-enemy-arrow')) renderEnemyArrows(lastEnemyMoves);
     const myTurn = isMyTurn(fen);
-    if (!myTurn) { clearArrows('best'); bResult = null; return false; }
+    if (!myTurn) {
+      clearArrows('best');
+      bResult = null;
+      if (CFG.showEnemy && lastEnemyMoves.length && !document.querySelector('.cm-enemy-arrow')) {
+        renderEnemyArrows(lastEnemyMoves);
+      }
+      return false;
+    }
+    clearArrows('enemy');
     if (bResult && getBoardPart(bResult.fen) === bHash && bResult.mv) {
       if (document.querySelector('.cm-best-arrow')) return true;
-      scheduleBestArrowAppear(bResult.mv, bHash, bResult.info);
-      return true;
+      return drawBestHighlight(bResult.mv, bResult.info);
     }
     return false;
   }
@@ -1257,11 +1265,13 @@
     const bHash = getBoardPart(fen);
     bResult = { mv, info, fen };
 
-    document.querySelectorAll('.cm-best-arrow').forEach(e => e.remove());
+    clearArrows('enemy');
+    clearArrows('best');
     drawBestHighlight(mv, info);
 
     const sc = info ? (info.isMate ? `M${info.mateIn}` : (info.score >= 0 ? '+' : '') + info.score.toFixed(2)) : '';
     const tag = getProfileTag(info);
+    updateMiniSummary(mv, info ? info.score : 0, info ? info.isMate : false, info ? info.mateIn : 0);
     setStatus(`Best: ${mv} ${sc}${tag}`);
     if (CFG.autoMove || mateRushActive) scheduleAutoMove(mv, fen, tag);
   }
@@ -1278,16 +1288,20 @@
       .sort((a, b) => b.score - a.score);
     const picked = sorted.length ? sorted.slice(0, Math.max(1, CFG.multiPV || 3)) : fallbackEnemyMoves(fNow);
     lastEnemyMoves = picked; lastEnemyBoardKey = bHash; enemyAnalyzedForBoard = bHash;
-    renderEnemyArrows(picked);
+
+    if (!isMyTurn(fNow)) {
+      renderEnemyArrows(picked);
+      if (picked[0]) setStatus(`Giliran lawan: ${picked[0].move}`);
+    } else {
+      clearArrows('enemy');
+      if (picked[0] && bResult) setStatus(`Lawan: ${picked[0].move} | Best: ${bResult.mv}`);
+    }
 
     if (picked.length && prevBestScoreForUs !== null) {
       const topLine = picked[0];
       const ourEvalNow = -(topLine.score || 0);
       triggerEnemyEvalToast(topLine.move, ourEvalNow, topLine.isMate, topLine.mateIn);
     }
-
-    if (!isMyTurn(fNow) && picked[0]) setStatus(`Giliran lawan: ${picked[0].move}`);
-    else if (picked[0] && bResult) setStatus(`Lawan: ${picked[0].move} | Best: ${bResult.mv}`);
   }
 
   // ── AUTO MOVE ────────────────────────────────────────────────────────────────
@@ -1430,7 +1444,12 @@
       const fen = getFen();
       if (!fen) { clearArrows('best'); setStatus('Menunggu papan...'); return; }
       if (modeStream !== 'idle' && Date.now() - streamStartedAt > 1200) modeStream = 'idle';
-      const bHash = getBoardPart(fen), myTurnNow = isMyTurn(fen);
+
+      const bHash = getBoardPart(fen);
+      const myTurnNow = isMyTurn(fen);
+      const turnJustSwitchedToMe = myTurnNow && prevMyTurn === false;
+      prevMyTurn = myTurnNow;
+
       if (!myTurnNow) {
         clearTimeout(moveTmr); clearTimeout(retryTmr); clearTimeout(bestAppearTmr);
         autoMovePending = false; clearArrows('best'); bResult = null;
@@ -1438,35 +1457,41 @@
         if (CFG.showEnemy && enemyAnalyzedForBoard !== bHash && modeStream === 'idle') askEnemy(fen);
         else if (CFG.showEnemy && lastEnemyMoves.length && !document.querySelector('.cm-enemy-arrow')) renderEnemyArrows(lastEnemyMoves);
         const pred = lastEnemyMoves[0] ? ` (${lastEnemyMoves[0].move})` : '';
-        setStatus(`Giliran lawan${pred}`); return;
-      }
-      if (CFG.showEnemy && enemyAnalyzedForBoard !== bHash && modeStream === 'idle') askEnemy(fen);
-      if (bHash === lastBoardHash) {
-        const hasBest = syncArrowsNow(fen);
-        if ((CFG.autoMove || mateRushActive) && !autoMovePending && lastMovedBoard !== bHash && bResult && getBoardPart(bResult.fen) === bHash) {
-          scheduleAutoMove(bResult.mv, fen, getProfileTag(bResult.info));
-        } else if (!hasBest && modeStream === 'idle') {
-          bResult = null;
-          setStatus(mateRushActive ? 'MATE RUSH: Mencari...' : `Thinking... (${getActiveElo()} Elo)`);
-          askBest(fen);
-        }
+        setStatus(`Giliran lawan${pred}`);
         return;
       }
-      lastBoardHash = bHash; bResult = null;
-      if (modeStream === 'best') modeStream = 'idle';
-      clearArrows('best');
-      setStatus(mateRushActive ? 'MATE RUSH: Mencari forced mate...' : `Thinking... (${getActiveElo()} Elo)`);
-      askBest(fen);
+
+      clearArrows('enemy');
+
+      if (turnJustSwitchedToMe || bHash !== lastBoardHash) {
+        lastBoardHash = bHash;
+        bResult = null;
+        autoMovePending = false;
+        if (modeStream === 'best') modeStream = 'idle';
+        clearArrows('best');
+        setStatus(mateRushActive ? 'MATE RUSH: Mencari forced mate...' : `Thinking... (${getActiveElo()} Elo)`);
+        askBest(fen);
+        return;
+      }
+
+      const hasBest = syncArrowsNow(fen);
+      if ((CFG.autoMove || mateRushActive) && !autoMovePending && lastMovedBoard !== bHash && bResult && getBoardPart(bResult.fen) === bHash) {
+        scheduleAutoMove(bResult.mv, fen, getProfileTag(bResult.info));
+      } else if (!hasBest && modeStream === 'idle') {
+        bResult = null;
+        setStatus(mateRushActive ? 'MATE RUSH: Mencari...' : `Thinking... (${getActiveElo()} Elo)`);
+        askBest(fen);
+      }
     });
   }
 
   function startLoop() {
     if (running) return;
     clampDelay(); running = true; lastBoardHash = ''; lastMovedBoard = ''; lockedBoardHash = ''; lockedTurn = myColor();
-    lastEnemyBoardKey = ''; enemyAnalyzedForBoard = ''; lastEnemyMoves = []; bResult = null; movesSinceSlip = 4; modeStream = 'idle'; prevBestScoreForUs = null;
+    lastEnemyBoardKey = ''; enemyAnalyzedForBoard = ''; lastEnemyMoves = []; bResult = null; movesSinceSlip = 4; modeStream = 'idle'; prevBestScoreForUs = null; prevMyTurn = null;
     tick(); loopIv = setInterval(tick, CFG.profile === 'full' || mateRushActive ? 140 : 220);
     setStatus('Running');
-    const d = document.getElementById('cm-dot'); if (d) { d.style.background = '#7c5cf0'; d.style.boxShadow = '0 0 8px rgba(124,92,240,.7)'; d.classList.add('on'); }
+    syncRunningUI(true);
   }
 
   function stopLoop() {
@@ -1474,14 +1499,49 @@
     clearTimeout(enemyTmr); clearTimeout(moveTmr); clearTimeout(retryTmr); clearTimeout(watchdog);
     clearTimeout(enemyWatchdog); clearTimeout(arrowTmr); clearTimeout(bestAppearTmr); clearTimeout(mateRushTmr);
     autoMovePending = false; mateRushActive = false; CFG.mateRush = false; mateRushSearching = false; modeStream = 'idle'; bTok++; eTok++;
-    lastEnemyBoardKey = ''; enemyAnalyzedForBoard = ''; bResult = null; lastEnemyMoves = []; prevBestScoreForUs = null;
+    lastEnemyBoardKey = ''; enemyAnalyzedForBoard = ''; bResult = null; lastEnemyMoves = []; prevBestScoreForUs = null; prevMyTurn = null;
     clearArrows('all'); document.querySelectorAll('.cm-arrow-layer').forEach(e => e.remove());
     if (engine) { try { engine.postMessage('stop'); } catch (e) {} }
     setStatus('Stopped'); updateMateRushButton(false, 0);
-    const d = document.getElementById('cm-dot'); if (d) { d.style.background = ''; d.style.boxShadow = 'none'; d.classList.remove('on'); }
+    syncRunningUI(false);
   }
 
-  // ── EVAL / STATUS ────────────────────────────────────────────────────────────
+  // ── EVAL / STATUS / MINI-BAR SYNC ───────────────────────────────────────────
+  function syncRunningUI(isRun) {
+    const d = document.getElementById('cm-dot');
+    if (d) {
+      d.style.background = isRun ? '#7c5cf0' : '';
+      d.style.boxShadow = isRun ? '0 0 8px rgba(124,92,240,.7)' : 'none';
+      d.classList.toggle('on', isRun);
+    }
+    const engSw = document.getElementById('cm-eng');
+    if (engSw) engSw.checked = isRun;
+
+    const miniToggle = document.getElementById('cm-mini-toggle');
+    if (miniToggle) {
+      miniToggle.innerHTML = isRun
+        ? '<svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>'
+        : '<svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><polygon points="6,4 20,12 6,20"/></svg>';
+      miniToggle.title = isRun ? 'Stop' : 'Start';
+    }
+
+    const miniDot = document.getElementById('cm-mini-dot');
+    if (miniDot) {
+      miniDot.classList.toggle('on', isRun);
+    }
+  }
+
+  function updateMiniSummary(mv, score, isMate, mateIn) {
+    const clamped = Math.max(-25, Math.min(25, score));
+    const ev = isMate ? `M${mateIn}` : score > 900 ? 'M#' : score < -900 ? '-M#' : (clamped >= 0 ? '+' : '') + clamped.toFixed(2);
+    latestBestText = mv ? `${mv} ${ev}` : ev;
+    const miniVal = document.getElementById('cm-mini-val');
+    if (miniVal) {
+      miniVal.textContent = latestBestText;
+      miniVal.style.color = clamped > 0.3 ? '#a8c4ff' : clamped < -0.3 ? '#fca5a5' : '#e2e2e8';
+    }
+  }
+
   function updateEval(score, isMate, mateIn) {
     const el = document.getElementById('cm-eval'); if (!el) return;
     const clamped = Math.max(-25, Math.min(25, score));
@@ -1490,7 +1550,14 @@
     el.style.color = clamped > 0.3 ? '#9d84f5' : clamped < -0.3 ? '#71717a' : '#52526a';
   }
 
-  function setStatus(msg) { const el = document.getElementById('cm-statusbar'); if (el) el.textContent = msg; }
+  function setStatus(msg) {
+    const el = document.getElementById('cm-statusbar');
+    if (el) el.textContent = msg;
+    const miniVal = document.getElementById('cm-mini-val');
+    if (miniVal && (latestBestText === '—' || !running)) {
+      miniVal.textContent = running ? msg : 'Stopped';
+    }
+  }
 
   // ── UI ───────────────────────────────────────────────────────────────────────
   function syncEloUI(commitInput = true) {
@@ -1647,7 +1714,55 @@
           will-change:transform,opacity;
         }
         #cm-panel.on{opacity:1;transform:translate3d(0,0,0) scale(1);pointer-events:auto}
-        #cm-panel.minimized .cm-body,#cm-panel.minimized .cm-tele,#cm-panel.minimized #cm-mate-rush-btn,#cm-panel.minimized .cm-foot{display:none}
+
+        /* Compact Mini-Bar when minimized */
+        #cm-panel.minimized{
+          width:auto;min-width:198px;max-width:92vw;
+          border-radius:999px;
+          background:rgba(14,14,21,.96);
+          border:1px solid var(--cm-border2);
+          box-shadow:0 12px 32px rgba(0,0,0,.75);
+          overflow:visible;
+        }
+        #cm-panel.minimized::before,#cm-panel.minimized::after{display:none}
+        #cm-panel.minimized .cm-hd,
+        #cm-panel.minimized .cm-tele,
+        #cm-panel.minimized #cm-mate-rush-btn,
+        #cm-panel.minimized .cm-body,
+        #cm-panel.minimized .cm-foot{display:none}
+        #cm-panel:not(.minimized) #cm-mini-bar{display:none}
+
+        #cm-mini-bar{
+          display:flex;align-items:center;gap:8px;
+          padding:6px 10px 6px 12px;
+          cursor:grab;user-select:none;touch-action:none;
+        }
+        #cm-mini-bar:active{cursor:grabbing}
+        #cm-mini-dot{
+          width:7px;height:7px;border-radius:50%;
+          background:var(--cm-tx3);flex-shrink:0;
+          transition:background .2s,box-shadow .2s;
+        }
+        #cm-mini-dot.on{
+          background:#7c5cf0;
+          box-shadow:0 0 8px rgba(124,92,240,.75);
+        }
+        #cm-mini-val{
+          font-size:11.5px;font-weight:700;color:var(--cm-tx);
+          font-variant-numeric:tabular-nums;
+          white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+          max-width:135px;
+        }
+        .cm-mini-btn{
+          width:26px;height:26px;border-radius:50%;
+          background:var(--cm-surf2);border:1px solid var(--cm-border2);
+          color:var(--cm-tx);display:inline-flex;align-items:center;justify-content:center;
+          cursor:pointer;flex-shrink:0;
+          transition:background .15s,border-color .15s,color .15s;
+          -webkit-tap-highlight-color:transparent;
+        }
+        .cm-mini-btn:hover{border-color:rgba(124,92,240,.45);color:#c4b0ff}
+        .cm-mini-btn:active{transform:scale(.92)}
 
         #cm-panel::before,#cm-panel::after{
           content:'';position:absolute;width:10px;height:10px;
@@ -1820,6 +1935,17 @@
       const panel = document.createElement('div');
       panel.id = 'cm-panel';
       panel.innerHTML = `
+        <div id="cm-mini-bar" title="Geser bar ini">
+          <span id="cm-mini-dot"></span>
+          <span id="cm-mini-val">Stopped</span>
+          <button type="button" class="cm-mini-btn" id="cm-mini-toggle" title="Start">
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><polygon points="6,4 20,12 6,20"/></svg>
+          </button>
+          <button type="button" class="cm-mini-btn" id="cm-mini-gear" title="Open Settings">
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          </button>
+        </div>
+
         <div class="cm-hd" id="cm-drag-hd">
           <div class="cm-brand">
             <div class="cm-brand-icon">
@@ -2014,11 +2140,24 @@
 
       document.getElementById('cm-min-btn').addEventListener('click', ev => {
         ev.preventDefault(); ev.stopPropagation();
-        const isMin = panel.classList.toggle('minimized');
-        ev.currentTarget.textContent = isMin ? '+' : '_';
+        panel.classList.add('minimized');
+      });
+
+      document.getElementById('cm-mini-toggle').addEventListener('click', ev => {
+        ev.preventDefault(); ev.stopPropagation();
+        if (running) stopLoop();
+        else startLoop();
+      });
+
+      document.getElementById('cm-mini-gear').addEventListener('click', ev => {
+        ev.preventDefault(); ev.stopPropagation();
+        panel.classList.remove('minimized');
+        panel.classList.add('on');
+        fab.classList.add('open');
       });
 
       makeDraggable(panel, document.getElementById('cm-drag-hd'));
+      makeDraggable(panel, document.getElementById('cm-mini-bar'));
 
       document.querySelectorAll('.cm-nb').forEach(b => {
         b.onclick = () => {
@@ -2094,12 +2233,13 @@
       });
 
       syncProfileUI();
+      syncRunningUI(false);
     } catch (e) {}
   }
 
   function log(m) { try { console.log('[CM]', m); } catch (e) {} }
 
-  function init() { buildUI(); initEngine().catch(() => {}); log('Ready v3'); }
+  function init() { buildUI(); initEngine().catch(() => {}); log('Ready v3.2'); }
 
   if (document.readyState === 'loading') { document.addEventListener('DOMContentLoaded', init); } else { init(); }
 })();
